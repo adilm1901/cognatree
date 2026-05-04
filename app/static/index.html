@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CognaTree</title>
+    <style>
+        body { font-family: system-ui, sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; color: #333; }
+        .flex-row { display: flex; gap: 0.5rem; margin-bottom: 1rem; align-items: center; }
+        input { padding: 0.5rem; font-size: 1rem; border: 1px solid #ccc; border-radius: 4px; }
+        .lang-input { width: 70px; text-align: center; }
+        .word-input { flex: 1; }
+        button { padding: 0.5rem 1.5rem; font-size: 1rem; background: #2563eb; color: white; border: none; border-radius: 4px; cursor: pointer; }
+        button:hover { background: #1d4ed8; }
+        .result-box { margin-top: 2rem; padding: 1rem; border-radius: 8px; background: #f8fafc; border: 1px solid #e2e8f0; }
+        .cognate-true { border-left: 4px solid #16a34a; }
+        .cognate-false { border-left: 4px solid #ef4444; }
+        .audit-step { font-family: monospace; font-size: 0.85rem; background: #e2e8f0; padding: 0.5rem; border-radius: 4px; margin-top: 0.5rem; color: #0f172a;}
+    </style>
+</head>
+<body>
+
+    <h1>🌳 CognaTree</h1>
+    <p>Deterministic Verification Engine (Neo4j Graph-Backed)</p>
+
+    <div class="flex-row">
+        <input type="text" id="lang1" class="lang-input" placeholder="ISO" value="en">
+        <input type="text" id="word1" class="word-input" placeholder="Word 1 (e.g. sun)">
+    </div>
+    <div class="flex-row">
+        <input type="text" id="lang2" class="lang-input" placeholder="ISO" value="enm">
+        <input type="text" id="word2" class="word-input" placeholder="Word 2 (e.g. sonne)">
+    </div>
+    <button onclick="checkCognates()">Check Graph Ancestry</button>
+
+    <div id="results" class="result-box" style="display: none;"></div>
+
+    <script>
+        async function checkCognates() {
+            const l1 = document.getElementById('lang1').value.trim();
+            const w1 = document.getElementById('word1').value.trim();
+            const l2 = document.getElementById('lang2').value.trim();
+            const w2 = document.getElementById('word2').value.trim();
+            const resultsDiv = document.getElementById('results');
+
+            if (!l1 || !w1 || !l2 || !w2) return alert("Please fill all fields.");
+            
+            resultsDiv.style.display = 'block';
+            resultsDiv.innerHTML = "<em>Querying Neo4j Graph Database...</em>";
+
+            try {
+                const response = await fetch('/compare', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ lang1: l1, word1: w1, lang2: l2, word2: w2 })
+                });
+                
+                const data = await response.json();
+                
+                if (data.is_cognate) {
+                    const ancestor = data.common_ancestors[0];
+                    // Map over the audit trail to display the strict JSON source code
+                    let auditHtml = ancestor.audit_trail.map(t => 
+                        `<div class="audit-step">${JSON.stringify(t.parsed_template || t.template_json)}</div>`
+                    ).join('');
+
+                    resultsDiv.className = 'result-box cognate-true';
+                    resultsDiv.innerHTML = `
+                        <h2 style="color: #16a34a;">✅ Common Ancestor Found</h2>
+                        <p>Intersecting Node: <strong>${ancestor.uid}</strong></p>
+                        <h4>Wiktionary Audit Trail:</h4>
+                        ${auditHtml}
+                    `;
+                } else {
+                    resultsDiv.className = 'result-box cognate-false';
+                    resultsDiv.innerHTML = `<h2 style="color: #ef4444;">❌ No Deterministic Link Found</h2><p>No intersecting path exists in the current graph between these nodes.</p>`;
+                }
+
+            } catch (err) {
+                resultsDiv.innerHTML = `<p style="color: red;">Error connecting to the server.</p>`;
+            }
+        }
+    </script>
+</body>
+</html>

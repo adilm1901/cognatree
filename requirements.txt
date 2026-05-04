@@ -1,0 +1,9 @@
+torch
+requests
+wiktionaryparser
+fastapi
+pydantic
+uvicorn
+neo4j==5.18.0
+pytest-asyncio==0.23.6
+numpy

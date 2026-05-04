@@ -1,0 +1,19 @@
+import pytest
+from dcv.database import Neo4jConnection
+
+# Note: In a full TDD pipeline, this would use a mocked Neo4j instance or testcontainers.
+# This test forecasts the expected behavior of our connection singleton.
+
+def test_neo4j_connection_initialization():
+    """
+    Tests that the Neo4jConnection gracefully handles initialization 
+    and exposes the query method required for deterministic edge creation.
+    """
+    conn = Neo4jConnection("bolt://localhost:7687", "neo4j", "testpassword")
+    
+    # Verify the driver instantiated (will be None if Neo4j isn't actually running during the test, 
+    # but the class itself should initialize without hard crashing).
+    assert hasattr(conn, "query"), "Connection class is missing the query execution method."
+    assert hasattr(conn, "initialize_schema"), "Connection class is missing the schema initialization method."
+    
+    conn.close()
