@@ -1,4 +1,5 @@
 from fastapi import FastAPI, HTTPException
+from dcv.queries import get_lowest_common_ancestor, get_word_senses, get_lca_by_uid
 from fastapi.middleware.cors import CORSMiddleware
 from dcv.database import db_conn # Assuming your Neo4j connection is imported here
 
@@ -12,60 +13,99 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-@app.get("/api/compare/{lang1}/{word1}/{lang2}/{word2}")
-def compare_words(lang1: str, word1: str, lang2: str, word2: str):
-    """
-    Retrieves the Lowest Common Ancestor (LCA) graph for two diachronic chains.
-    Returns a standardized JSON graph object maintaining the strict API contract.
-    """
-    uid1 = f"{lang1}::{word1}"
-    uid2 = f"{lang2}::{word2}"
+from fastapi import Query
 
-    # Wrapper function for the Neo4j transaction
-    def fetch_lca(tx):
-        return get_lowest_common_ancestor(tx, uid1, uid2)
-
+# Notice we use Query parameters here instead of path variables
+@app.get("/api/compare/by-uid")
+def compare_words_by_uid(uid1: str = Query(...), uid2: str = Query(...)):
+    """
+    Retrieves the LCA graph using exact, disambiguated WordNet UIDs.
+    """
     try:
-        # Execute the read transaction
-        # (Adjust 'execute_read' if your db_conn wrapper uses a different method name)
         with db_conn.driver.session() as session:
-            raw_edges = session.execute_read(fetch_lca)
+            # We need to update our Cypher query to accept these two precise UIDs
+            raw_edges = session.execute_read(get_lca_by_uid, uid1, uid2)
         
         if not raw_edges:
-            raise HTTPException(status_code=404, detail="No shared historical ancestry found in the current graph.")
+            raise HTTPException(status_code=404, detail="No shared historical ancestry found between these specific meanings.")
 
-        # Transform raw edge rows into a deduplicated Nodes/Links JSON structure
         nodes_dict = {}
         links = []
 
         for edge in raw_edges:
-            # Deduplicate Source Node
             nodes_dict[edge["source_id"]] = {
-                "id": edge["source_id"],
-                "word": edge["source_word"],
-                "lang": edge["source_lang"]
+                "id": edge["source_id"], "word": edge["source_word"], "lang": edge["source_lang"]
             }
-            # Deduplicate Target Node
             nodes_dict[edge["target_id"]] = {
-                "id": edge["target_id"],
-                "word": edge["target_word"],
-                "lang": edge["target_lang"]
+                "id": edge["target_id"], "word": edge["target_word"], "lang": edge["target_lang"]
             }
-            
-            # Append Link with Auditability payload
             links.append({
-                "source": edge["source_id"],
-                "target": edge["target_id"],
-                "label": edge["edge_type"],
-                "template": edge["template_json"]
+                "source": edge["source_id"], "target": edge["target_id"],
+                "label": edge["edge_type"], "template": edge["template_json"]
             })
 
-        return {
-            "nodes": list(nodes_dict.values()), 
-            "links": links
-        }
+        return {"nodes": list(nodes_dict.values()), "links": links}
 
     except Exception as e:
+        if isinstance(e, HTTPException):
+            raise e
+        raise HTTPException(status_code=500, detail=str(e))
+@app.get("/api/senses/{lang}/{word}")
+def fetch_senses(lang: str, word: str):
+    """
+    Returns all available definitions (senses) for a given word to resolve polysemy.
+    """
+    try:
+        with db_conn.driver.session() as session:
+            senses = session.execute_read(get_word_senses, lang, word)
+        
+        if not senses:
+            raise HTTPException(status_code=404, detail="Word not found in database.")
+            
+        return {"senses": senses}
+    except Exception as e:
+        if isinstance(e, HTTPException):
+            raise e
+        raise HTTPException(status_code=500, detail=str(e))
+    
+@app.get("/api/compare/{lang1}/{word1}/{lang2}/{word2}")
+def compare_words(lang1: str, word1: str, lang2: str, word2: str):
+    """
+    Retrieves the LCA graph using case-insensitive parameters.
+    """
+    try:
+        with db_conn.driver.session() as session:
+            # THE FIX IS HERE: We pass all 4 variables explicitly to the database function
+            raw_edges = session.execute_read(
+                get_lowest_common_ancestor, lang1, word1, lang2, word2
+            )
+        
+        if not raw_edges:
+            raise HTTPException(status_code=404, detail="No shared historical ancestry found. Chains do not intersect.")
+
+        # Transform raw edge rows into the standardized React payload
+        nodes_dict = {}
+        links = []
+
+        for edge in raw_edges:
+            nodes_dict[edge["source_id"]] = {
+                "id": edge["source_id"], "word": edge["source_word"], "lang": edge["source_lang"]
+            }
+            nodes_dict[edge["target_id"]] = {
+                "id": edge["target_id"], "word": edge["target_word"], "lang": edge["target_lang"]
+            }
+            links.append({
+                "source": edge["source_id"], "target": edge["target_id"],
+                "label": edge["edge_type"], "template": edge["template_json"]
+            })
+
+        return {"nodes": list(nodes_dict.values()), "links": links}
+
+    except Exception as e:
+        # If it's already an HTTPException (like our 404), raise it cleanly
+        if isinstance(e, HTTPException):
+            raise e
+        # Otherwise, wrap the raw Python error in a 500
         raise HTTPException(status_code=500, detail=str(e))
     
 @app.get("/api/ancestry/{lang}/{word}")
@@ -76,14 +116,19 @@ def get_word_ancestry(lang: str, word: str):
     and the exact Wiktionary template JSON for edge auditability.
     """
     query = """
-    // Traverse INBOUND edges (from Ancestor down to the Start word) up to 5 hops deep
-    MATCH path = (start:WordNode {word: $word, lang_code: $lang})<-[:VERTICAL_EDGE|LATERAL_EDGE|MORPHOLOGICAL_EDGE*1..5]-(ancestor)
+    // 1. Find the starting node using case-insensitive matching
+    MATCH (start:WordNode) 
+    WHERE start.lang_code = $lang AND toLower(start.word) = toLower($word)
     
-    // Unpack the paths into individual relationships
+    // 2. Traverse INBOUND edges (from Ancestor down to the Start word) up to 5 hops deep
+    MATCH path = (start)<-[:VERTICAL_EDGE|LATERAL_EDGE|MORPHOLOGICAL_EDGE*1..5]-(ancestor)
+    
+    // 3. Unpack the paths into individual relationships
     UNWIND relationships(path) AS rel
     WITH start, ancestor, rel, startNode(rel) AS src, endNode(rel) AS tgt
     
-    RETURN 
+    // 4. Return the deterministic payload containing Wiktionary source audits
+    RETURN DISTINCT
         src.uid AS source_id, src.word AS source_word, src.lang_code AS source_lang,
         tgt.uid AS target_id, tgt.word AS target_word, tgt.lang_code AS target_lang,
         type(rel) AS edge_type, rel.template_json AS template_json

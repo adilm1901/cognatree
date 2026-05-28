@@ -1,126 +1,359 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
-import ForceGraph2D from 'react-force-graph-2d';
+import * as d3 from 'd3';
 import './App.css';
 
-// Mapping dictionary to convert language codes to full English names
 const languageMap = {
-  'en': 'Modern English',
-  'enm': 'Middle English',
-  'ang': 'Old English',
-  'gem-pro': 'Proto-Germanic',
-  'ine-pro': 'Proto-Indo-European',
-  'la': 'Latin',
-  'la-med': 'Medieval Latin',
-  'es': 'Spanish',
-  'fr': 'French',
-  'it': 'Italian',
-  'ro': 'Romanian'
+  'en': 'English', 'fr': 'French', 'de': 'German', 'it': 'Italian',
+  'es': 'Spanish', 'ro': 'Romanian', 'nl': 'Dutch', 
 };
 
-function App() {
-  const [wordOne, setWordOne] = useState('');
-  const [graphData, setGraphData] = useState({ nodes: [], links: [] });
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
+const languageOptions = Object.entries(languageMap).sort((a, b) => a[1].localeCompare(b[1]));
 
-  
+const ROOT_FILL    = '#c4a0e8';
+const DEFAULT_FILL = '#f5f4f7';
+const TEXT_COLOR   = '#1a1625';
+const STROKE_COLOR = '#e0dce6';
+const LINK_COLOR   = '#c9c3d4';
+const ARROW_COLOR  = '#a78bce';
+const FONT_SIZE    = 13;
+const PX           = 14;
+const PY           = 7;
+const V_GAP        = 110;
+const H_GAP        = 160;
+
+
+function estimateTextWidth(text) {
+  return (text ? text.length : 0) * FONT_SIZE * 0.62;
+}
+
+function buildHierarchy(graphData) {
+  if (!graphData || !graphData.nodes || graphData.nodes.length === 0) return null;
+
+  const nodeMap = {};
+  graphData.nodes.forEach(n => {
+    nodeMap[n.id] = { ...n, children: [] };
+  });
+
+  const hasParent = new Set();
+  graphData.links.forEach(l => {
+    const srcId = typeof l.source === 'object' ? l.source.id : l.source;
+    const tgtId = typeof l.target === 'object' ? l.target.id : l.target;
+    if (nodeMap[srcId] && nodeMap[tgtId]) {
+      nodeMap[srcId].children.push(nodeMap[tgtId]);
+      hasParent.add(tgtId);
+    }
+  });
+
+  const roots = graphData.nodes.filter(n => !hasParent.has(n.id));
+  if (roots.length === 0) return null;
+  if (roots.length === 1) return d3.hierarchy(nodeMap[roots[0].id]);
+
+  return d3.hierarchy({
+    id: '__root__', word: '', lang: '',
+    children: roots.map(r => nodeMap[r.id])
+  });
+}
+
+function EtymologyTree({ graphData }) {
+  const svgRef  = useRef(null);
+  const wrapRef = useRef(null);
+
+  const render = useCallback(() => {
+    if (!svgRef.current || !wrapRef.current) return;
+
+    const svg = d3.select(svgRef.current);
+    svg.selectAll('*').remove();
+
+    const root = buildHierarchy(graphData);
+    if (!root) return;
+
+    root.each(d => {
+      const tw    = estimateTextWidth(d.data.word);
+      d._pillW    = Math.max(tw + PX * 2, 60);
+      d._pillH    = FONT_SIZE + PY * 2;
+    });
+
+    const treeLayout = d3.tree()
+      .nodeSize([H_GAP, V_GAP])
+      .separation((a, b) => a.parent === b.parent ? 1 : 1.3);
+
+    treeLayout(root);
+
+    // Find bounds (excluding synthetic root)
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    root.each(d => {
+      if (d.data.id === '__root__') return;
+      if (d.x < minX) minX = d.x;
+      if (d.x > maxX) maxX = d.x;
+      if (d.y < minY) minY = d.y;
+      if (d.y > maxY) maxY = d.y;
+    });
+
+    const PAD  = 60;
+    const cW   = wrapRef.current.clientWidth || 600;
+    const svgW = Math.max(maxX - minX + H_GAP * 2, cW);
+    const svgH = maxY - minY + V_GAP * 2 + PAD + 20;
+
+    const offsetX = svgW / 2 - (minX + maxX) / 2;
+    const offsetY = PAD - minY;
+
+    svg.attr('width', svgW).attr('height', svgH);
+
+    const ARROW_SIZE = 8;
+    svg.append('defs')
+      .append('marker')
+        .attr('id', 'arr')
+        .attr('viewBox', `0 -${ARROW_SIZE / 2} ${ARROW_SIZE} ${ARROW_SIZE}`)
+        .attr('refX', 0)         
+        .attr('refY', 0)
+        .attr('markerWidth', ARROW_SIZE)
+        .attr('markerHeight', ARROW_SIZE)
+        .attr('orient', 'auto')
+      .append('path')
+        .attr('d', `M0,-${ARROW_SIZE / 2}L${ARROW_SIZE},0L0,${ARROW_SIZE / 2}Z`)
+        .attr('fill', ARROW_COLOR);
+
+    const gNodes = svg.append('g');
+    const gLinks = svg.append('g');
+
+    const visibleLinks = root.links().filter(
+      l => l.source.data.id !== '__root__' && l.target.data.id !== '__root__'
+    );
+
+    const ARROW_PULLBACK = ARROW_SIZE + 5;
+
+    gLinks.selectAll('.link')
+      .data(visibleLinks)
+      .join('path')
+        .attr('class', 'link')
+        .attr('fill', 'none')
+        .attr('stroke', LINK_COLOR)
+        .attr('stroke-width', 1.5)
+        .attr('marker-end', 'url(#arr)')
+        .attr('d', l => {
+          const sx = l.source.x + offsetX;
+          const sy = l.source.y + offsetY + l.source._pillH / 2 + 26;
+          const tx = l.target.x + offsetX;
+          // stop the line just above the pill, then pullback for arrowhead
+          const ty = l.target.y + offsetY - l.target._pillH / 2 - ARROW_PULLBACK;
+          const my = (sy + ty) / 2;
+          return `M${sx},${sy} C${sx},${my} ${tx},${my} ${tx},${ty}`;
+        });
+
+    // Nodes
+    const visibleNodes = root.descendants().filter(d => d.data.id !== '__root__');
+    const isRoot = d => !d.parent || d.parent.data.id === '__root__';
+
+    const node = gNodes.selectAll('.node')
+      .data(visibleNodes)
+      .join('g')
+        .attr('class', 'node')
+        .attr('transform', d => `translate(${d.x + offsetX},${d.y + offsetY})`);
+
+    node.append('rect')
+      .attr('rx', 20)
+      .attr('ry', 20)
+      .attr('x', d => -d._pillW / 2)
+      .attr('y', d => -d._pillH / 2)
+      .attr('width',  d => d._pillW)
+      .attr('height', d => d._pillH)
+      .attr('fill',   d => isRoot(d) ? ROOT_FILL : DEFAULT_FILL)
+      .attr('stroke', STROKE_COLOR)
+      .attr('stroke-width', 1);
+
+    node.append('text')
+      .attr('text-anchor', 'middle')
+      .attr('dominant-baseline', 'middle')
+      .style('font', `bold ${FONT_SIZE}px system-ui, sans-serif`)
+      .style('fill', TEXT_COLOR)
+      .style('pointer-events', 'none')
+      .text(d => d.data.word || '');
+
+    node.append('text')
+      .attr('text-anchor', 'middle')
+      .attr('y', d => d._pillH / 2 + 16)
+      .style('font', '10px system-ui, sans-serif')
+      .style('fill', '#9b8fac')
+      .style('pointer-events', 'none')
+      .text(d => languageMap[d.data.lang] || d.data.lang || '');
+
+  }, [graphData]);
+
+  useEffect(() => { render(); }, [render]);
+
+  useEffect(() => {
+    if (!wrapRef.current) return;
+    const ro = new ResizeObserver(render);
+    ro.observe(wrapRef.current);
+    return () => ro.disconnect();
+  }, [render]);
+
+  return (
+    <div ref={wrapRef} style={{ width: '100%', height: '100%', overflow: 'auto' }}>
+      <svg ref={svgRef} style={{ display: 'block' }} />
+    </div>
+  );
+}
+
+function App() {
+  const [langA, setLangA]         = useState('en');
+  const [wordA, setWordA]         = useState('');
+  const [langB, setLangB]         = useState('fr');
+  const [wordB, setWordB]         = useState('');
+  const [sensesA, setSensesA]     = useState([]);
+  const [sensesB, setSensesB]     = useState([]);
+  const [uidA, setUidA]           = useState(null);
+  const [uidB, setUidB]           = useState(null);
+  const [graphData, setGraphData] = useState({ nodes: [], links: [] });
+  const [loading, setLoading]     = useState(false);
+  const [error, setError]         = useState(null);
 
   const handleCheck = async () => {
-    if (!wordOne) return;
-    setLoading(true);
-    setError(null);
-
+    if (!wordA || !wordB) { setError('Please enter both words to compare.'); return; }
+    setLoading(true); setError(null);
+    setSensesA([]); setSensesB([]);
+    setUidA(null);  setUidB(null);
+    setGraphData({ nodes: [], links: [] });
     try {
-      const response = await axios.get(`http://localhost:8000/api/ancestry/en/${wordOne.toLowerCase()}`);
-      setGraphData(response.data);
-    } catch (err) {
-      console.error(err);
-      setError("No documented ancestry found or server error.");
-      setGraphData({ nodes: [], links: [] });
+      const [resA, resB] = await Promise.all([
+        axios.get(`${import.meta.env.VITE_API_URL}/api/senses/${langA}/${wordA.trim()}`),
+        axios.get(`${import.meta.env.VITE_API_URL}/api/senses/${langB}/${wordB.trim()}`)
+      ]);
+      const avA = resA.data.senses, avB = resB.data.senses;
+      if (avA.length === 1) setUidA(avA[0].uid); else setSensesA(avA);
+      if (avB.length === 1) setUidB(avB[0].uid); else setSensesB(avB);
+    } catch {
+      setError('One or both words were not found in the database.');
     } finally {
       setLoading(false);
     }
   };
 
+  useEffect(() => {
+    if (uidA && uidB) fetchDualGraph(uidA, uidB);
+  }, [uidA, uidB]);
+
+  const fetchDualGraph = async (a, b) => {
+    setLoading(true);
+    try {
+      const res = await axios.get(`${import.meta.env.VITE_API_URL}/api/compare/by-uid`, {
+        params: { uid1: a, uid2: b }
+      });
+      setGraphData(res.data);
+      setSensesA([]); setSensesB([]);
+    } catch {
+      setError('No shared historical ancestry found between these specific meanings.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const inputStyle = {
+    padding: '8px 10px', width: '100%', boxSizing: 'border-box',
+    borderRadius: '6px', border: '1px solid var(--border)',
+    background: 'var(--bg)', color: 'var(--text-h)',
+    fontSize: '13px', fontFamily: 'inherit'
+  };
+
+  const DisambigList = ({ word, senses, onSelect }) => (
+    <div style={{ marginTop: '14px', padding: '12px', border: '1px solid var(--accent-border)', borderRadius: '8px', background: 'var(--accent-bg)' }}>
+      <h4 style={{ margin: '0 0 8px', color: 'var(--text-h)', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+        Pick a meaning for <em>{word}</em>
+      </h4>
+      <ul style={{ listStyle: 'none', padding: 0, margin: 0, maxHeight: '240px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+        {senses.map(s => (
+          <li key={s.uid}>
+            <button onClick={() => onSelect(s.uid)} style={{
+              textAlign: 'left', width: '100%', padding: '8px 10px',
+              cursor: 'pointer', background: 'var(--bg)', color: 'var(--text)',
+              border: '1px solid var(--border)', borderRadius: '6px',
+              display: 'flex', flexDirection: 'column', gap: '2px',
+              fontSize: '12px', fontFamily: 'inherit'
+            }}>
+              <div>
+                <strong style={{ color: 'var(--text-h)' }}>{s.word}</strong>
+                {(s.pos_list || s.pos) && (
+                  <span style={{ background: 'var(--border)', color: 'var(--text-h)', padding: '1px 5px', borderRadius: '3px', fontSize: '0.72em', marginLeft: '6px', textTransform: 'uppercase' }}>
+                    {s.pos_list ? s.pos_list.join(', ') : s.pos}
+                  </span>
+                )}
+              </div>
+              <span style={{ color: 'var(--text)', lineHeight: 1.4 }}>
+                {s.def_list?.[0] ?? s.definition ?? 'No definition available'}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+
   return (
-    <div className="app-container" style={{ padding: '20px', fontFamily: 'sans-serif' }}>
-      <header>
-        <h1>CognaTree</h1>
-        <p>Deterministic Etymological Verification</p>
-      </header>
-      
-      <main className="search-panel" style={{ marginBottom: '20px' }}>
-        <input 
-          type="text" 
-          placeholder="Enter a word (e.g., night)" 
-          value={wordOne}
-          onChange={(e) => setWordOne(e.target.value)}
-          style={{ padding: '10px', marginRight: '10px' }}
-        />
-        <button onClick={handleCheck} disabled={loading} style={{ padding: '10px' }}>
-          {loading ? 'Searching...' : 'Trace Ancestry'}
+    <div style={{
+      display: 'flex', gap: '20px', padding: '20px',
+      height: '100vh', boxSizing: 'border-box',
+      fontFamily: 'system-ui, sans-serif'
+    }}>
+      {/* Sidebar */}
+      <div style={{ width: '300px', flexShrink: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+        <div>
+          <h1 style={{ margin: '0 0 2px', fontSize: '22px', fontWeight: '600', color: 'var(--text-h)' }}>CognaTree</h1>
+          <p style={{ margin: 0, fontSize: '12px', color: 'var(--text)' }}>Dual-word intersection tracker</p>
+        </div>
+
+        <div style={{ border: '1px solid var(--border)', borderRadius: '8px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '7px' }}>
+          <span style={{ fontSize: '10px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text)' }}>Word A</span>
+          <select value={langA} onChange={e => setLangA(e.target.value)} style={inputStyle}>
+            {languageOptions.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+          </select>
+          <input type="text" placeholder="e.g. bank" value={wordA}
+            onChange={e => setWordA(e.target.value)}
+            onKeyDown={e => e.key === 'Enter' && handleCheck()}
+            style={inputStyle} />
+        </div>
+
+        <div style={{ border: '1px solid var(--border)', borderRadius: '8px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '7px' }}>
+          <span style={{ fontSize: '10px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text)' }}>Word B</span>
+          <select value={langB} onChange={e => setLangB(e.target.value)} style={inputStyle}>
+            {languageOptions.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+          </select>
+          <input type="text" placeholder="e.g. banque" value={wordB}
+            onChange={e => setWordB(e.target.value)}
+            onKeyDown={e => e.key === 'Enter' && handleCheck()}
+            style={inputStyle} />
+        </div>
+
+        <button onClick={handleCheck} disabled={loading} style={{
+          padding: '9px', cursor: loading ? 'not-allowed' : 'pointer',
+          background: loading ? 'var(--border)' : '#7c3aed',
+          color: 'white', fontWeight: '600', border: 'none',
+          borderRadius: '6px', fontSize: '13px', fontFamily: 'inherit'
+        }}>
+          {loading ? 'Analysing…' : 'Find Intersection'}
         </button>
-      </main>
 
-      {error && <p style={{ color: 'red' }}>{error}</p>}
-
-      <section className="graph-container" style={{ border: '1px solid #ccc', height: '600px', width: '100%' }}>
-        {graphData.nodes.length > 0 ? (
-          <ForceGraph2D
-            graphData={graphData}
-            dagMode="td" // Forces Top-Down vertical ordering
-            dagLevelDistance={40
-            } // Spaces out the vertical generations
-            nodeLabel={(node) => languageMap[node.lang] || node.lang}
-            
-            // 1. Tooltip: Show ONLY the full English language name on hover
-            nodeLabel={(node) => languageMap[node.lang] || node.lang}
-            
-            // 2. Custom Node Rendering: Draw the word permanently inside
-            nodeCanvasObject={(node, ctx, globalScale) => {
-              const label = node.word;
-              const fontSize = 14 / globalScale;
-              ctx.font = `bold ${fontSize}px Sans-Serif`;
-              
-              // Calculate text width to size the background circle/pill
-              const textWidth = ctx.measureText(label).width;
-              const radius = Math.max(textWidth / 2, fontSize) + (4 / globalScale);
-
-              // Draw white background circle for readability
-              ctx.beginPath();
-              ctx.arc(node.x, node.y, radius, 0, 2 * Math.PI, false);
-              ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-              ctx.fill();
-
-              // Draw colored border based on language code
-              ctx.strokeStyle = node.color || '#333';
-              ctx.lineWidth = 2 / globalScale;
-              ctx.stroke();
-
-              // Draw the actual text word in the center
-              ctx.textAlign = 'center';
-              ctx.textBaseline = 'middle';
-              ctx.fillStyle = '#111'; // Dark text
-              ctx.fillText(label, node.x, node.y);
-            }}
-            
-            // Allow the graph to auto-assign colors based on language groups
-            nodeAutoColorBy="lang"
-            
-            // Maintain template auditability on edge hover
-            linkLabel={(link) => `Template: ${link.template}`}
-            
-            // 3. Make the directional arrows blue
-            linkDirectionalArrowColor={() => "#0052cc"}
-            linkDirectionalArrowLength={5}
-            linkDirectionalArrowRelPos={1}
-            linkColor={() => "#b3b3b3"} // Light gray connecting lines
-          />
-        ) : (
-          <p style={{ padding: '20px' }}>Enter a word to map its diachronic ancestry.</p>
+        {error && (
+          <p style={{ margin: 0, color: '#d9534f', fontSize: '12px', fontWeight: '600' }}>{error}</p>
         )}
-      </section>
+
+        {sensesA.length > 1 && !uidA && <DisambigList word={wordA} senses={sensesA} onSelect={setUidA} />}
+        {sensesB.length > 1 && !uidB && <DisambigList word={wordB} senses={sensesB} onSelect={setUidB} />}
+      </div>
+
+      {/* Graph panel */}
+      <div style={{
+        flex: 1, border: '1px solid var(--border)', borderRadius: '10px',
+        background: 'var(--bg)', overflow: 'hidden',
+        display: 'flex', alignItems: 'center', justifyContent: 'center'
+      }}>
+        {graphData.nodes.length > 0
+          ? <EtymologyTree graphData={graphData} />
+          : <p style={{ color: 'var(--text)', fontSize: '13px', margin: 0 }}>
+              Enter two words to map their shared intersection.
+            </p>
+        }
+      </div>
     </div>
   );
 }

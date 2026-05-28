@@ -30,5 +30,5 @@ def find_common_ancestors(uid1: str, uid2: str) -> List[Dict[str, Any]]:
     
     records = db_conn.query(query, {"uid1": uid1, "uid2": uid2})
     
-    # Convert Neo4j records to standard Python dictionaries
+
     return [dict(record) for record in records] if records else []

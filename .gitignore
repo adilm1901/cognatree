@@ -8,3 +8,5 @@ venv/
 .venv/
 data/raw/
 data/processed/
+
+node_modules/

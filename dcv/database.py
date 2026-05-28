@@ -19,7 +19,12 @@ class Neo4jConnection:
             self.__driver = GraphDatabase.driver(self.__uri, auth=(self.__user, self.__pwd))
         except Exception as e:
             logger.error("Failed to create the driver: %s", e)
-        
+            
+    @property
+    def driver(self):
+        """Safely exposes the private Neo4j driver for API sessions."""
+        return self.__driver
+
     def close(self):
         """Closes the active database connection."""
         if self.__driver is not None:
@@ -68,7 +73,7 @@ class Neo4jConnection:
 
 # Instantiate a singleton-like connection for the FastAPI app to import
 db_conn = Neo4jConnection(
-    uri=os.getenv("NEO4J_URI", "bolt://localhost:7687"),
-    user=os.getenv("NEO4J_USER", "neo4j"),
-    pwd=os.getenv("NEO4J_PASSWORD", "cognatree123")
+    uri=os.getenv("NEO4J_URI", "neo4j+s://e52a7e19.databases.neo4j.io"),
+    user=os.getenv("NEO4J_USER", "e52a7e19"),
+    pwd=os.getenv("NEO4J_PASSWORD", "9-jsxTCLRoZk2V8oflMpCArAiSpfSjREhuHJSaQAUgU")
 )
