@@ -6,10 +6,10 @@ def get_lowest_common_ancestor(tx, lang1: str, word1: str, lang2: str, word2: st
     MATCH (w1:WordNode) WHERE w1.lang_code = $lang1 AND toLower(w1.word) = toLower($word1)
     MATCH (w2:WordNode) WHERE w2.lang_code = $lang2 AND toLower(w2.word) = toLower($word2)
     
-    // 2. Traverse UPWARDS using INBOUND edges (<-) to match your graph topology
-    MATCH path1 = (w1)<-[:VERTICAL_EDGE|MORPHOLOGICAL_EDGE*0..15]-(ancestor:WordNode)
-    MATCH path2 = (w2)<-[:VERTICAL_EDGE|MORPHOLOGICAL_EDGE*0..15]-(ancestor)
-    
+// 2. Traverse UPWARDS using INBOUND edges (<-) to match your graph topology
+    MATCH path1 = (w1)<-[:VERTICAL_EDGE|LATERAL_EDGE|MORPHOLOGICAL_EDGE*0..15]-(ancestor:WordNode)
+    MATCH path2 = (w2)<-[:VERTICAL_EDGE|LATERAL_EDGE|MORPHOLOGICAL_EDGE*0..15]-(ancestor)
+
     // 3. Identify the LCA by combined minimum distance
     WITH ancestor, path1, path2, (length(path1) + length(path2)) AS total_distance
     ORDER BY total_distance ASC
@@ -52,11 +52,11 @@ def get_lca_by_uid(tx, uid1: str, uid2: str) -> List[Dict[str, Any]]:
     // 1. Find Origin Nodes using strict UIDs (bypassing the need for case/text matching)
     MATCH (w1:WordNode {uid: $uid1})
     MATCH (w2:WordNode {uid: $uid2})
-    
+
     // 2. Traverse UPWARDS using INBOUND edges (<-) to match your graph topology
-    MATCH path1 = (w1)<-[:VERTICAL_EDGE|MORPHOLOGICAL_EDGE*0..15]-(ancestor:WordNode)
-    MATCH path2 = (w2)<-[:VERTICAL_EDGE|MORPHOLOGICAL_EDGE*0..15]-(ancestor)
-    
+    MATCH path1 = (w1)<-[:VERTICAL_EDGE|LATERAL_EDGE|MORPHOLOGICAL_EDGE*0..15]-(ancestor:WordNode)
+    MATCH path2 = (w2)<-[:VERTICAL_EDGE|LATERAL_EDGE|MORPHOLOGICAL_EDGE*0..15]-(ancestor)
+
     // 3. Identify the LCA by combined minimum distance
     WITH ancestor, path1, path2, (length(path1) + length(path2)) AS total_distance
     ORDER BY total_distance ASC

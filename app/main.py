@@ -121,7 +121,7 @@ def get_word_ancestry(lang: str, word: str):
     WHERE start.lang_code = $lang AND toLower(start.word) = toLower($word)
     
     // 2. Traverse INBOUND edges (from Ancestor down to the Start word) up to 5 hops deep
-    MATCH path = (start)<-[:VERTICAL_EDGE|LATERAL_EDGE|MORPHOLOGICAL_EDGE*1..5]-(ancestor)
+    MATCH path = (start)<-[:VERTICAL_EDGE|LATERAL_EDGE|MORPHOLOGICAL_EDGE*1..20]-(ancestor)
     
     // 3. Unpack the paths into individual relationships
     UNWIND relationships(path) AS rel
