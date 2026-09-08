@@ -1,5 +1,5 @@
 from fastapi import FastAPI, HTTPException
-from dcv.queries import get_lowest_common_ancestor, get_word_senses, get_lca_by_uid
+from dcv.queries import get_lowest_common_ancestor, get_word_senses, get_lca_by_uid, get_ancestry_by_uid
 from fastapi.middleware.cors import CORSMiddleware
 from dcv.database import db_conn # Assuming your Neo4j connection is imported here
 
@@ -14,6 +14,26 @@ app.add_middleware(
     allow_headers=["*"],
 )
 from fastapi import Query
+
+def format_edges_as_graph(raw_edges):
+    """Transform Cypher edge rows into the standard {nodes, links} graph payload."""
+    nodes_dict = {}
+    links = []
+
+    for edge in raw_edges:
+        nodes_dict[edge["source_id"]] = {
+            "id": edge["source_id"], "word": edge["source_word"], "lang": edge["source_lang"]
+        }
+        nodes_dict[edge["target_id"]] = {
+            "id": edge["target_id"], "word": edge["target_word"], "lang": edge["target_lang"]
+        }
+        links.append({
+            "source": edge["source_id"], "target": edge["target_id"],
+            "label": edge["edge_type"], "template": edge["template_json"]
+        })
+
+    return {"nodes": list(nodes_dict.values()), "links": links}
+
 
 # Notice we use Query parameters here instead of path variables
 @app.get("/api/compare/by-uid")
@@ -108,6 +128,27 @@ def compare_words(lang1: str, word1: str, lang2: str, word2: str):
         # Otherwise, wrap the raw Python error in a 500
         raise HTTPException(status_code=500, detail=str(e))
     
+
+@app.get("/api/ancestry/by-uid")
+def get_word_ancestry_by_uid(uid: str = Query(...)):
+    """
+    Retrieves the diachronic ancestry chain for one exact, sense-disambiguated word node.
+    This supports the frontend's single-word mode while preserving the dual comparison mode.
+    """
+    try:
+        with db_conn.driver.session() as session:
+            raw_edges = session.execute_read(get_ancestry_by_uid, uid)
+
+        if not raw_edges:
+            raise HTTPException(status_code=404, detail="No documented ancestry found in the DV graph.")
+
+        return format_edges_as_graph(raw_edges)
+
+    except Exception as e:
+        if isinstance(e, HTTPException):
+            raise e
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.get("/api/ancestry/{lang}/{word}")
 def get_word_ancestry(lang: str, word: str):
     """

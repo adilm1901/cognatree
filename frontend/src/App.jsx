@@ -196,67 +196,8 @@ function EtymologyTree({ graphData }) {
   );
 }
 
-function App() {
-  const [langA, setLangA]         = useState('en');
-  const [wordA, setWordA]         = useState('');
-  const [langB, setLangB]         = useState('fr');
-  const [wordB, setWordB]         = useState('');
-  const [sensesA, setSensesA]     = useState([]);
-  const [sensesB, setSensesB]     = useState([]);
-  const [uidA, setUidA]           = useState(null);
-  const [uidB, setUidB]           = useState(null);
-  const [graphData, setGraphData] = useState({ nodes: [], links: [] });
-  const [loading, setLoading]     = useState(false);
-  const [error, setError]         = useState(null);
-
-  const handleCheck = async () => {
-    if (!wordA || !wordB) { setError('Please enter both words to compare.'); return; }
-    setLoading(true); setError(null);
-    setSensesA([]); setSensesB([]);
-    setUidA(null);  setUidB(null);
-    setGraphData({ nodes: [], links: [] });
-    try {
-      const [resA, resB] = await Promise.all([
-        axios.get(`${import.meta.env.VITE_API_URL}/api/senses/${langA}/${wordA.trim()}`),
-        axios.get(`${import.meta.env.VITE_API_URL}/api/senses/${langB}/${wordB.trim()}`)
-      ]);
-      const avA = resA.data.senses, avB = resB.data.senses;
-      if (avA.length === 1) setUidA(avA[0].uid); else setSensesA(avA);
-      if (avB.length === 1) setUidB(avB[0].uid); else setSensesB(avB);
-    } catch {
-      setError('One or both words were not found in the database.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (uidA && uidB) fetchDualGraph(uidA, uidB);
-  }, [uidA, uidB]);
-
-  const fetchDualGraph = async (a, b) => {
-    setLoading(true);
-    try {
-      const res = await axios.get(`${import.meta.env.VITE_API_URL}/api/compare/by-uid`, {
-        params: { uid1: a, uid2: b }
-      });
-      setGraphData(res.data);
-      setSensesA([]); setSensesB([]);
-    } catch {
-      setError('No shared historical ancestry found between these specific meanings.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const inputStyle = {
-    padding: '8px 10px', width: '100%', boxSizing: 'border-box',
-    borderRadius: '6px', border: '1px solid var(--border)',
-    background: 'var(--bg)', color: 'var(--text-h)',
-    fontSize: '13px', fontFamily: 'inherit'
-  };
-
-  const DisambigList = ({ word, senses, onSelect }) => (
+function DisambigList({ word, senses, onSelect }) {
+  return (
     <div style={{ marginTop: '14px', padding: '12px', border: '1px solid var(--accent-border)', borderRadius: '8px', background: 'var(--accent-bg)' }}>
       <h4 style={{ margin: '0 0 8px', color: 'var(--text-h)', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
         Pick a meaning for <em>{word}</em>
@@ -288,6 +229,117 @@ function App() {
       </ul>
     </div>
   );
+}
+
+function App() {
+  const [mode, setMode]           = useState('dual');
+  const [langA, setLangA]         = useState('en');
+  const [wordA, setWordA]         = useState('');
+  const [langB, setLangB]         = useState('fr');
+  const [wordB, setWordB]         = useState('');
+  const [sensesA, setSensesA]     = useState([]);
+  const [sensesB, setSensesB]     = useState([]);
+  const [uidA, setUidA]           = useState(null);
+  const [uidB, setUidB]           = useState(null);
+  const [graphData, setGraphData] = useState({ nodes: [], links: [] });
+  const [loading, setLoading]     = useState(false);
+  const [error, setError]         = useState(null);
+
+  const resetResults = () => {
+    setSensesA([]); setSensesB([]);
+    setUidA(null);  setUidB(null);
+    setGraphData({ nodes: [], links: [] });
+  };
+
+  const handleModeChange = (nextMode) => {
+    setMode(nextMode);
+    setError(null);
+    resetResults();
+  };
+
+  const handleCheck = async () => {
+    if (!wordA.trim()) { setError('Please enter a word to trace.'); return; }
+    if (mode === 'dual' && !wordB.trim()) { setError('Please enter both words to compare.'); return; }
+
+    setLoading(true); setError(null);
+    resetResults();
+    try {
+      if (mode === 'single') {
+        const resA = await axios.get(`${import.meta.env.VITE_API_URL}/api/senses/${langA}/${wordA.trim()}`);
+        const avA = resA.data.senses;
+        if (avA.length === 1) handleSelectA(avA[0].uid); else setSensesA(avA);
+        return;
+      }
+
+      const [resA, resB] = await Promise.all([
+        axios.get(`${import.meta.env.VITE_API_URL}/api/senses/${langA}/${wordA.trim()}`),
+        axios.get(`${import.meta.env.VITE_API_URL}/api/senses/${langB}/${wordB.trim()}`)
+      ]);
+      const avA = resA.data.senses, avB = resB.data.senses;
+      const nextUidA = avA.length === 1 ? avA[0].uid : null;
+      const nextUidB = avB.length === 1 ? avB[0].uid : null;
+
+      if (nextUidA) setUidA(nextUidA); else setSensesA(avA);
+      if (nextUidB) setUidB(nextUidB); else setSensesB(avB);
+      if (nextUidA && nextUidB) fetchDualGraph(nextUidA, nextUidB);
+    } catch {
+      setError(mode === 'single' ? 'This word was not found in the database.' : 'One or both words were not found in the database.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const fetchDualGraph = useCallback(async (a, b) => {
+    setLoading(true);
+    try {
+      const res = await axios.get(`${import.meta.env.VITE_API_URL}/api/compare/by-uid`, {
+        params: { uid1: a, uid2: b }
+      });
+      setGraphData(res.data);
+      setSensesA([]); setSensesB([]);
+    } catch {
+      setError('No shared historical ancestry found between these specific meanings.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const fetchSingleGraph = useCallback(async (uid) => {
+    setLoading(true);
+    try {
+      const res = await axios.get(`${import.meta.env.VITE_API_URL}/api/ancestry/by-uid`, {
+        params: { uid }
+      });
+      setGraphData(res.data);
+      setSensesA([]); setSensesB([]);
+    } catch {
+      setError('No documented ancestry found for this specific meaning.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const handleSelectA = (uid) => {
+    setUidA(uid);
+    if (mode === 'single') {
+      fetchSingleGraph(uid);
+    } else if (uidB) {
+      fetchDualGraph(uid, uidB);
+    }
+  };
+
+  const handleSelectB = (uid) => {
+    setUidB(uid);
+    if (uidA) fetchDualGraph(uidA, uid);
+  };
+
+
+  const inputStyle = {
+    padding: '8px 10px', width: '100%', boxSizing: 'border-box',
+    borderRadius: '6px', border: '1px solid var(--border)',
+    background: 'var(--bg)', color: 'var(--text-h)',
+    fontSize: '13px', fontFamily: 'inherit'
+  };
 
   return (
     <div style={{
@@ -299,7 +351,28 @@ function App() {
       <div style={{ width: '300px', flexShrink: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px' }}>
         <div>
           <h1 style={{ margin: '0 0 2px', fontSize: '22px', fontWeight: '600', color: 'var(--text-h)' }}>CognaTree</h1>
-          <p style={{ margin: 0, fontSize: '12px', color: 'var(--text)' }}>Dual-word intersection tracker</p>
+          <p style={{ margin: 0, fontSize: '12px', color: 'var(--text)' }}>Dual comparison and single-word ancestry tracker</p>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+          <button type="button" onClick={() => handleModeChange('dual')} style={{
+            padding: '8px', cursor: 'pointer',
+            background: mode === 'dual' ? '#7c3aed' : 'var(--bg)',
+            color: mode === 'dual' ? 'white' : 'var(--text-h)',
+            border: '1px solid var(--border)', borderRadius: '6px',
+            fontSize: '12px', fontWeight: '600', fontFamily: 'inherit'
+          }}>
+            Dual mode
+          </button>
+          <button type="button" onClick={() => handleModeChange('single')} style={{
+            padding: '8px', cursor: 'pointer',
+            background: mode === 'single' ? '#7c3aed' : 'var(--bg)',
+            color: mode === 'single' ? 'white' : 'var(--text-h)',
+            border: '1px solid var(--border)', borderRadius: '6px',
+            fontSize: '12px', fontWeight: '600', fontFamily: 'inherit'
+          }}>
+            Single ancestry
+          </button>
         </div>
 
         <div style={{ border: '1px solid var(--border)', borderRadius: '8px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '7px' }}>
@@ -313,16 +386,18 @@ function App() {
             style={inputStyle} />
         </div>
 
-        <div style={{ border: '1px solid var(--border)', borderRadius: '8px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '7px' }}>
-          <span style={{ fontSize: '10px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text)' }}>Word B</span>
-          <select value={langB} onChange={e => setLangB(e.target.value)} style={inputStyle}>
-            {languageOptions.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
-          </select>
-          <input type="text" placeholder="e.g. banque" value={wordB}
-            onChange={e => setWordB(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && handleCheck()}
-            style={inputStyle} />
-        </div>
+        {mode === 'dual' && (
+          <div style={{ border: '1px solid var(--border)', borderRadius: '8px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '7px' }}>
+            <span style={{ fontSize: '10px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text)' }}>Word B</span>
+            <select value={langB} onChange={e => setLangB(e.target.value)} style={inputStyle}>
+              {languageOptions.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+            </select>
+            <input type="text" placeholder="e.g. banque" value={wordB}
+              onChange={e => setWordB(e.target.value)}
+              onKeyDown={e => e.key === 'Enter' && handleCheck()}
+              style={inputStyle} />
+          </div>
+        )}
 
         <button onClick={handleCheck} disabled={loading} style={{
           padding: '9px', cursor: loading ? 'not-allowed' : 'pointer',
@@ -330,15 +405,15 @@ function App() {
           color: 'white', fontWeight: '600', border: 'none',
           borderRadius: '6px', fontSize: '13px', fontFamily: 'inherit'
         }}>
-          {loading ? 'Analysing…' : 'Find Intersection'}
+          {loading ? 'Analysing...' : (mode === 'single' ? 'Trace Ancestry' : 'Find Intersection')}
         </button>
 
         {error && (
           <p style={{ margin: 0, color: '#d9534f', fontSize: '12px', fontWeight: '600' }}>{error}</p>
         )}
 
-        {sensesA.length > 1 && !uidA && <DisambigList word={wordA} senses={sensesA} onSelect={setUidA} />}
-        {sensesB.length > 1 && !uidB && <DisambigList word={wordB} senses={sensesB} onSelect={setUidB} />}
+        {sensesA.length > 1 && !uidA && <DisambigList word={wordA} senses={sensesA} onSelect={handleSelectA} />}
+        {mode === 'dual' && sensesB.length > 1 && !uidB && <DisambigList word={wordB} senses={sensesB} onSelect={handleSelectB} />}
       </div>
 
       {/* Graph panel */}
@@ -350,7 +425,7 @@ function App() {
         {graphData.nodes.length > 0
           ? <EtymologyTree graphData={graphData} />
           : <p style={{ color: 'var(--text)', fontSize: '13px', margin: 0 }}>
-              Enter two words to map their shared intersection.
+              {mode === 'single' ? 'Enter one word to trace its ancestry.' : 'Enter two words to map their shared intersection.'}
             </p>
         }
       </div>

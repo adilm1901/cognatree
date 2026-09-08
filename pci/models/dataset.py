@@ -1,87 +1,116 @@
 import json
 import logging
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Tuple
 from torch.utils.data import Dataset
 from dcv.database import db_conn
 
 logger = logging.getLogger(__name__)
 
+
 class CognateClusterDataset(Dataset):
     """
-    PyTorch Dataset for loading Multiple Sequence Alignments (MSA) from Neo4j.
-    Extracts distinct Connected Components to feed into the Cognate Transformer.
+    PyTorch Dataset for cognate pair training.
+
+    Queries Neo4j for all word pairs connected by VERTICAL_EDGE or LATERAL_EDGE
+    where both nodes have IPA feature data. Each item is a (source, target) pair
+    of articulatory feature sequences for training the FeVeT encoder and CP model.
+
+    Loads lazily — only UIDs are stored in memory at init, features fetched per batch.
     """
-    def __init__(self):
+
+    def __init__(self, max_pairs: int = None):
         super().__init__()
-        self.clusters = self._build_clusters_from_graph()
-        
-    def _build_clusters_from_graph(self) -> List[List[List[Dict[str, Any]]]]:
+        self.pairs = self._load_pairs(max_pairs)
+        logger.info(f"Dataset ready: {len(self.pairs)} cognate pairs loaded.")
+
+    def _load_pairs(self, max_pairs: int = None) -> List[Tuple[str, str]]:
         """
-        Queries Neo4j for all cognate edges and uses a traversal algorithm 
-        to isolate distinct etymological families.
+        Queries Neo4j for all directed edges where both endpoints have ipa_features.
+        Returns a list of (source_uid, target_uid) tuples.
         """
-        # Query all bidirectional edges to map the network topology
         query = """
-        MATCH (n:WordNode)-[:VERTICAL_EDGE|LATERAL_EDGE|PARITY_LINK]-(m:WordNode)
-        RETURN n.uid AS n_uid, n.ipa_features AS n_feat,
-               m.uid AS m_uid, m.ipa_features AS m_feat
+        MATCH (src:WordNode)-[:VERTICAL_EDGE|LATERAL_EDGE]->(tgt:WordNode)
+        WHERE src.ipa_features IS NOT NULL AND tgt.ipa_features IS NOT NULL
+        RETURN src.uid AS src_uid, tgt.uid AS tgt_uid
         """
+        if max_pairs:
+            query += f" LIMIT {max_pairs}"
+
         records = db_conn.query(query)
-        
-        adj_list = {}
-        node_features = {}
-        
-        # 1. Build Adjacency List and Feature Map
-        for rec in records:
-            u, v = rec["n_uid"], rec["m_uid"]
-            u_feat, v_feat = rec["n_feat"], rec["m_feat"]
-            
-            if u not in adj_list:
-                adj_list[u] = []
-                node_features[u] = u_feat
-            if v not in adj_list:
-                adj_list[v] = []
-                node_features[v] = v_feat
-                
-            adj_list[u].append(v)
-            adj_list[v].append(u)
-            
-        extracted_clusters = []
-        visited = set()
-        
-        # 2. Extract Connected Components (True Diachronic Families)
-        for node in adj_list:
-            if node not in visited:
-                component_features = []
-                stack = [node]
-                
-                # Depth-First Search to gather the entire cluster
-                while stack:
-                    curr = stack.pop()
-                    if curr not in visited:
-                        visited.add(curr)
-                        
-                        feat_str = node_features.get(curr)
-                        if feat_str:
-                            try:
-                                component_features.append(json.loads(feat_str))
-                            except Exception as e:
-                                logger.warning(f"Failed to parse JSON for {curr}: {e}")
-                                
-                        # Queue up relatives
-                        for neighbor in adj_list.get(curr, []):
-                            if neighbor not in visited:
-                                stack.append(neighbor)
-                                
-                # Only add if it forms a valid MSA cluster (>1 word)
-                if len(component_features) > 1:
-                    extracted_clusters.append(component_features)
-                    
-        return extracted_clusters
+        if not records:
+            logger.warning("No cognate pairs found with ipa_features. Has ingestion_prod run?")
+            return []
+
+        return [(r["src_uid"], r["tgt_uid"]) for r in records]
+
+    def _fetch_features(self, uid: str) -> List[Dict[str, Any]]:
+        """Fetches the ipa_features JSON string for a single node and parses it."""
+        query = """
+        MATCH (n:WordNode {uid: $uid})
+        RETURN n.ipa_features AS features
+        """
+        records = db_conn.query(query, {"uid": uid})
+        if not records or not records[0]["features"]:
+            return []
+        try:
+            return json.loads(records[0]["features"])
+        except Exception as e:
+            logger.warning(f"Failed to parse ipa_features for {uid}: {e}")
+            return []
 
     def __len__(self) -> int:
-        return len(self.clusters)
+        return len(self.pairs)
 
-    def __getitem__(self, idx: int) -> List[List[Dict[str, Any]]]:
-        """Returns a single distinct cluster formatted for the FeVeTEncoder."""
-        return self.clusters[idx]
+    def __getitem__(self, idx: int) -> Tuple[List[Dict], List[Dict]]:
+        """
+        Returns a (source_features, target_features) tuple.
+        Each is a list of articulatory feature dicts, one per phoneme.
+        """
+        src_uid, tgt_uid = self.pairs[idx]
+        src_features = self._fetch_features(src_uid)
+        tgt_features = self._fetch_features(tgt_uid)
+        return src_features, tgt_features
+
+
+class CognateClusterDatasetCached(Dataset):
+    """
+    Fully in-memory version of CognateClusterDataset.
+    Suitable for smaller datasets or when fast iteration is needed.
+    Loads all feature pairs at init — slower startup, faster training.
+    """
+
+    def __init__(self, max_pairs: int = None):
+        super().__init__()
+        self.pairs = self._load_all(max_pairs)
+        logger.info(f"Cached dataset ready: {len(self.pairs)} cognate pairs.")
+
+    def _load_all(self, max_pairs: int = None) -> List[Tuple[List[Dict], List[Dict]]]:
+        query = """
+        MATCH (src:WordNode)-[:VERTICAL_EDGE|LATERAL_EDGE]->(tgt:WordNode)
+        WHERE src.ipa_features IS NOT NULL AND tgt.ipa_features IS NOT NULL
+        RETURN src.ipa_features AS src_feat, tgt.ipa_features AS tgt_feat
+        """
+        if max_pairs:
+            query += f" LIMIT {max_pairs}"
+
+        records = db_conn.query(query)
+        if not records:
+            logger.warning("No cognate pairs found. Has ingestion_prod run?")
+            return []
+
+        pairs = []
+        for r in records:
+            try:
+                src = json.loads(r["src_feat"])
+                tgt = json.loads(r["tgt_feat"])
+                if src and tgt:
+                    pairs.append((src, tgt))
+            except Exception as e:
+                logger.warning(f"Skipping malformed pair: {e}")
+        return pairs
+
+    def __len__(self) -> int:
+        return len(self.pairs)
+
+    def __getitem__(self, idx: int) -> Tuple[List[Dict], List[Dict]]:
+        return self.pairs[idx]
